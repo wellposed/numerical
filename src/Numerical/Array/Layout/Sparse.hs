@@ -435,12 +435,12 @@ Meant to have O(1) average case, O(log n) worst case
 -}
 basicHybridSearchUp :: (Int -> Bool ) -> Int -> Int -> Int
 basicHybridSearchUp  p = goCaseMe where
-  goCaseMe l h  | (h-l <= magicConstant) || p magicConstant
+  goCaseMe l h  | (h-l <= magicConstant) || p (l + magicConstant)
                   {- either the range is short, OR
                     we know match happens in the first magicConstant size subrange
                   -}
-                    = linearSearchUp p l (min h magicConstant)
-                | otherwise = bsearchUp p magicConstant h
+                    = linearSearchUp p l (min h (l + magicConstant))
+                | otherwise = bsearchUp p (l + magicConstant) h
 {-# INLINE  basicHybridSearchUp #-}
 
 
@@ -508,14 +508,17 @@ searchOrd  p = go where
 
 lookupExact :: (Ord k, V.Vector vec k) => vec k -> k -> Maybe Int
 lookupExact ks key
+  | V.null ks = Nothing
   | j <- searchOrd (\i -> compare (ks V.! i)  key) 0 (V.length ks - 1)
   , ks V.! j == key = Just $! j
   | otherwise = Nothing
 {-# INLINE lookupExact #-}
 
+-- | Exact lookup restricted to the half-open interval [lo, hi).
 lookupExactRange :: (Ord k, V.Vector vec k) => vec k -> k -> Int -> Int -> Maybe Int
 lookupExactRange  ks key lo hi
-  | j <- searchOrd (\i -> compare (ks V.! i)  key) lo hi
+  | lo >= hi = Nothing
+  | j <- searchOrd (\i -> compare (ks V.! i)  key) lo (hi - 1)
   , ks V.! j == key = Just $! j
   | otherwise = Nothing
 {-# INLINE lookupExactRange  #-}
@@ -611,11 +614,11 @@ instance V.Vector (BufferPure rep) Int => Layout  (Format DirectSparse 'Contiguo
   -- {-# INLINE seek #-}
   seek =
     \form@(FormatDirectSparseContiguous size shift lut) (ix:*Nil) mebeAddress ->
-      if  ix >= size || ix >= (lut V.! (V.length lut -1) - shift ) then Nothing
-            -- if ix is out of bounds or the last element, we're done!
+      if V.null lut || ix >= size || ix > (lut V.! (V.length lut -1) - shift ) then Nothing
+            -- Empty support, or a query beyond the last possible match.
       else
         let
-            resAddr = Address $! bsearchUp  (\lix-> ix < ((lut V.! lix)-shift) )
+            resAddr = Address $! bsearchUp  (\lix-> ix <= ((lut V.! lix)-shift) )
                         0 (V.length lut )
         in case mebeAddress of
           Nothing ->  resAddr `seq` (Just (toIndex form resAddr ,  resAddr))
@@ -633,7 +636,7 @@ instance V.Vector (BufferPure rep) Int => Layout  (Format DirectSparse 'Contiguo
                 -- thats
                 let !nextAddr = Address $!
                                 basicHybridSearchUp
-                                  (\lix-> ix <  ((lut V.! lix)-shift ) )
+                                  (\lix-> ix <= ((lut V.! lix)-shift ) )
                                   adr (V.length lut -1)
                   in  Just (toIndex form nextAddr ,  nextAddr)
               else
@@ -897,7 +900,7 @@ overhead, but in general branch prediction should work out ok.
 
   -- {-# INLINE seek #-}
   {-  seek acts like a range query -- not meant for inner loops.
-      Strategy: find first non-empty row at or after outerY (linear then gallop),
+      Strategy: find first non-empty row at or after outerY (cumulative-count search or encoded skip),
       then within that row find first column >= innerX (hybrid search).
       With address hint: narrow the search range when possible.
   -}
@@ -932,17 +935,17 @@ overhead, but in general branch prediction should work out ok.
                            !hi = resolveRowStart rowStartIndex (startRow + 1) - shift
                        in if hi > lo
                           then Just (startRow, lo, hi)
-                          else -- Traditional empty row: fall back to hybrid scan
-                            let !candidateRow = basicHybridSearchUp
-                                  (\r -> let !rStart = resolveRowStart rowStartIndex r - shift
-                                             !rEnd   = resolveRowStart rowStartIndex (r+1) - shift
-                                         in rEnd > rStart)
-                                  (startRow + 1) (y_row_range - 1)
-                                !cLo = resolveRowStart rowStartIndex candidateRow - shift
-                                !cHi = resolveRowStart rowStartIndex (candidateRow + 1) - shift
-                            in if cHi > cLo
-                               then Just (candidateRow, cLo, cHi)
-                               else Nothing
+                          else
+                            -- The first cumulative row end above this offset
+                            -- belongs to the first subsequent non-empty row.
+                            -- Search [startRow+1, nrows); nrows means no match.
+                            let !row = basicHybridSearchUp
+                                  (\r -> resolveRowStart rowStartIndex (r + 1) - shift > lo)
+                                  (startRow + 1) y_row_range
+                            in if row == y_row_range
+                               then Nothing
+                               else let (!rowLo, !rowHi) = rowRange row
+                                    in Just (row, rowLo, rowHi)
                      else -- Skip-encoded empty row: O(1) jump forward
                        let !skip = fwdSkip entry
                        in if skip > 0 && startRow + skip < y_row_range
@@ -989,12 +992,13 @@ overhead, but in general branch prediction should work out ok.
             Nothing -> searchFrom outerY innerX
 
             Just (SparseAddress hintRow hintPos)
-              -- Hint is in the target row and at or past our column search start:
+              -- Hint is in the target row and not beyond the target column:
               -- narrow the column search within [hintPos, rowHi)
               | hintRow == outerY
               , hintPos >= 0 && hintPos < nnz
-              , let (!_lo, !hi) = rowRange outerY
-              , hintPos < hi ->
+              , let (!lo, !hi) = rowRange outerY
+              , hintPos >= lo && hintPos < hi
+              , columnIndex V.! hintPos <= innerX ->
                   case findColGE innerX hintPos hi of
                     Just !pos -> mkResult outerY pos
                     Nothing -> searchFrom (outerY + 1) 0

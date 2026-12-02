@@ -168,7 +168,7 @@ addressRangeGeneric ::
   (Functor (Shape rank),Applicative (Shape rank),F.Foldable (Shape rank),
             DenseLayout form rank, Address~LayoutAddress form)=> form -> Maybe (Range Address)
 addressRangeGeneric = \ form ->
-  if  (fmap (flip (-) 1)$ logicalShape form) `strictlyDominates`  pure 0
+  if  logicalShape form `strictlyDominates` pure 0
     then Just $!
        Range  (toDenseAddress form  $! pure 0)
               (toDenseAddress form $!
@@ -206,10 +206,10 @@ seekDenseGeneric :: (Functor (Shape rank),F.Foldable (Shape rank),Applicative (S
     DenseLayout form rank,Address~LayoutAddress form)  =>
     form -> Shape rank Int -> Maybe Address ->Maybe (Shape rank Int,Address)
 seekDenseGeneric = \form ix _  ->
-  if (fmap (flip (-) 1)$ logicalShape form) `strictlyDominates`  ix
+  if (fmap (flip (-) 1)$ logicalShape form) `weaklyDominates`  ix
       && ix `weaklyDominates` pure 0
     then
-      Just $! nextDenseIndex form ix
+      Just (ix, toDenseAddress form ix)
     else
       Nothing
 
@@ -272,7 +272,7 @@ instance Layout (Format Direct 'Contiguous ('S 'Z) rep)  ('S 'Z)  where
 
 
     addressPopCount = \ _   (Range (Address lo) (Address hi )) ->
-      if  hi >= lo then hi - lo
+      if  hi >= lo then hi - lo + 1
         else error $ "for addressPopCount requires address obey hi >= lo, given: "
           ++ show hi ++ " "  ++ show lo
       -- FIX me, add the range error checking
@@ -349,9 +349,9 @@ instance   (Applicative (Shape rank), Traversable (Shape rank))
     logicalForm = id
 
     {-# INLINE compareIndex #-}
-    compareIndex = \ _  ls rs -> foldl majorCompareLeftToRight EQ  $ S.map2 compare ls rs
+    compareIndex = \ _ ls rs -> shapeCompareRightToLeft ls rs
 
-    addressPopCount = \ _   (Range (Address lo) (Address hi )) -> hi - lo
+    addressPopCount = \ _   (Range (Address lo) (Address hi )) -> hi - lo + 1
       -- FIX me, add the range error checking
       -- in the style of the Sparse instances
     addressRange = addressRangeGeneric
@@ -391,7 +391,7 @@ instance   (Applicative (Shape rank), Traversable (Shape rank))
 
     {-# INLINE compareIndex #-}
     compareIndex = \ _  ls rs ->
-      foldl majorCompareLeftToRight EQ  $ S.map2 compare ls rs
+      shapeCompareRightToLeft ls rs
 
     addressRange = addressRangeGeneric
 
@@ -437,7 +437,7 @@ instance  (Applicative (Shape rank),Traversable (Shape rank))
 
     {-# INLINE compareIndex #-}
     compareIndex = \ _  ls rs ->
-        foldl majorCompareLeftToRight EQ  $ S.map2 compare ls rs
+        shapeCompareRightToLeft ls rs
 
     addressRange = addressRangeGeneric
 
@@ -481,10 +481,10 @@ instance  (Applicative (Shape rank), Traversable (Shape rank))
     transposedLayout = \(FormatColumnContiguous shp)-> FormatRowContiguous $ reverseShape shp
 
     {-# INLINE compareIndex #-}
-    compareIndex = \ _  ls rs -> foldr majorCompareRightToLeft EQ  $ S.map2 compare ls rs
+    compareIndex = \ _ ls rs -> shapeCompareLeftToRight ls rs
 
     addressPopCount = \ _   (Range (Address lo) (Address hi )) ->
-        if hi >= lo then hi - lo
+        if hi >= lo then hi - lo + 1
             else  error  $ "for addressPopCount, require address hi >= lo, given: "
               ++ show hi ++ " " ++ show lo
       -- FIX me, add the range error checking
@@ -526,7 +526,7 @@ instance  (Applicative (Shape rank), Traversable (Shape rank))
          FormatRowInnerContiguous (reverseShape shp) (reverseShape stride)
 
     {-# INLINE compareIndex #-}
-    compareIndex = \ _  ls rs -> foldr majorCompareRightToLeft EQ  $ S.map2 compare ls rs
+    compareIndex = \ _ ls rs -> shapeCompareLeftToRight ls rs
 
     addressRange = addressRangeGeneric
 
@@ -570,7 +570,7 @@ instance   (Applicative (Shape rank), Traversable (Shape rank))
          FormatRowStrided (reverseShape shp) (reverseShape stride)
 
     {-# INLINE compareIndex #-}
-    compareIndex = \ _  ls rs -> foldr majorCompareRightToLeft EQ $ S.map2 compare ls rs
+    compareIndex = \ _ ls rs -> shapeCompareLeftToRight ls rs
 
     addressRange = addressRangeGeneric
 
@@ -656,7 +656,7 @@ instance DenseLayout (Format Direct 'Contiguous ('S 'Z) rep)  ('S 'Z)  where
     toDenseIndex =  \ (FormatDirectContiguous _) (Address ix)  -> (ix ) :* Nil
 
     {-# INLINE nextDenseAddress #-}
-    nextDenseAddress = \ _ addr -> addr + 1
+    nextDenseAddress = \ _ (Address addr) -> Address (addr + 1)
 
 
 
@@ -702,7 +702,7 @@ TODO  AUDIT
                   in Address $! S.foldl'  (+) 0 $! map2 (*) strider tup
 
     {-# INLINE nextDenseAddress #-}
-    nextDenseAddress = \_ addr -> addr + 1
+    nextDenseAddress = \_ (Address addr) -> Address (addr + 1)
 
     {-# INLINE toDenseIndex #-}
     toDenseIndex  =   \ rs (Address ix) ->
@@ -812,7 +812,7 @@ instance  (Applicative (Shape rank),F.Foldable (Shape rank), Traversable (Shape 
                                 in Address $! S.foldl'  (+) 0 $! map2 (*) strider tup
 
     {-# INLINE nextDenseAddress #-}
-    nextDenseAddress = \_ addr -> addr + 1
+    nextDenseAddress = \_ (Address addr) -> Address (addr + 1)
 
     {-# INLINE toDenseIndex #-}
     toDenseIndex  =   \ rs (Address ix) ->

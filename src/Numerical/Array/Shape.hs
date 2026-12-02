@@ -311,7 +311,7 @@ instance ( F.Foldable (Shape ('S r)) )=> F.Foldable (Shape ('S ('S r))) where
     foldl  = \ f  init (a:* as) -> F.foldl' f (f init a) as
     foldr  = \ f  init (a:* as) ->   f a $!  F.foldr f init as
     foldl1 = \ f (a:* as) -> F.foldl' f a as
-    foldr1 = \ f (a :* as) -> F.foldr' f a as
+    foldr1 = \ f (a :* as) -> f a (F.foldr1 f as)
     foldMap = \ f (a :* as ) -> f a Monoid.<> F.foldMap f as
     {-# INLINE foldMap  #-}
     {-# INLINE foldl #-}
