@@ -663,9 +663,24 @@ instance V.Vector (BufferPure rep) Int => Layout  (Format DirectSparse 'Contiguo
 type instance Transposed (Format CompressedSparseRow 'Contiguous ('S ('S 'Z)) rep )=
     (Format CompressedSparseColumn 'Contiguous ('S ('S 'Z)) rep )
 
+type instance Transposed (Format CompressedSparseColumn 'Contiguous ('S ('S 'Z)) rep )=
+    (Format CompressedSparseRow 'Contiguous ('S ('S 'Z)) rep )
+
 
 type instance LayoutAddress (Format CompressedSparseRow 'Contiguous ('S ('S 'Z)) rep ) = SparseAddress
 type instance LayoutLogicalFormat (Format CompressedSparseRow 'Contiguous ('S ('S 'Z)) rep ) = (Format CompressedSparseRow 'Contiguous ('S ('S 'Z)) rep )
+
+type instance LayoutAddress (Format CompressedSparseColumn 'Contiguous ('S ('S 'Z)) rep ) = SparseAddress
+type instance LayoutLogicalFormat (Format CompressedSparseColumn 'Contiguous ('S ('S 'Z)) rep ) =
+    (Format CompressedSparseColumn 'Contiguous ('S ('S 'Z)) rep )
+
+csrViewOfCsc :: Format CompressedSparseColumn 'Contiguous ('S ('S 'Z)) rep
+             -> Format CompressedSparseRow 'Contiguous ('S ('S 'Z)) rep
+csrViewOfCsc (FormatContiguousCompressedSparseColumn repFormat) =
+  FormatContiguousCompressedSparseRow repFormat
+{-# INLINE csrViewOfCsc #-}
+
+
 
 instance  (V.Vector (BufferPure rep) Int )
   => Layout  (Format CompressedSparseRow 'Contiguous ('S ('S 'Z)) rep ) ('S ('S 'Z)) where
@@ -700,72 +715,28 @@ instance  (V.Vector (BufferPure rep) Int )
                 ++ show loBound ++ " " ++ show hiBound
               else hi - lo + 1
 
-   -- {-# INLINE rangedFormatAddress #-}
-  addressRange = \ form ->
-    case (minAddress form,maxAddress form) of
-      (Just least, Just greatest)-> Just (Range least greatest)
-      _ -> Nothing
-
-    where
-      minAddress =
-            \(FormatContiguousCompressedSparseRow
-                (FormatContiguousCompressedSparseInternal  y_row_range x_col_range
-                                                            columnIndex rowStartIndex)) ->
-                    if  y_row_range < 1  || x_col_range < 1|| (V.length columnIndex  < 1)
-                      then Nothing
-                      else
-                        let
-                          !shift = rowStartIndex V.! 0
-
-                          -- With skip encoding: if row 0 entry is negative, use fwdSkip.
-                          -- Otherwise: hybrid search for first non-empty row.
-                          !candidateRow =
-                            let !entry0 = rowStartIndex V.! 0
-                            in if isEmptyRowEntry entry0
-                               then let !skip = fwdSkip entry0
-                                    in if skip > 0 then skip else y_row_range -- no non-empty rows
-                               else if resolveRowStart rowStartIndex 1 - shift > 0
-                                    then 0  -- row 0 is non-empty
-                                    else basicHybridSearchUp
-                                           (\r -> not (isEmptyRowEntry (rowStartIndex V.! r))
-                                               && resolveRowStart rowStartIndex (r+1) - shift
-                                                > resolveRowStart rowStartIndex r - shift)
-                                           1 (y_row_range - 1)
-
-                        in if candidateRow < y_row_range
-                           then Just $! SparseAddress candidateRow $! 0
-                           else Nothing
-
-      maxAddress  =
-        \(FormatContiguousCompressedSparseRow
-            (FormatContiguousCompressedSparseInternal   y_row_range x_col_range
-                                                        columnIndex rowStartIndex)) ->
-                if  y_row_range < 1  || x_col_range < 1|| (V.length columnIndex  < 1)
-                  then Nothing
-                  else
-                    let
-                      -- Find last non-empty row: scan from end, or use bwdSkip
-                      !lastRow = y_row_range - 1
-                      !entryLast = rowStartIndex V.! lastRow
-                      !candidateRow =
-                        if isEmptyRowEntry entryLast
-                        then let !skip = bwdSkip entryLast
-                             in if skip > 0 then lastRow - skip else -1
-                        else -- check if this row is actually non-empty
-                          let !shift = rowStartIndex V.! 0
-                          in if resolveRowStart rowStartIndex (lastRow + 1) - shift
-                              > resolveRowStart rowStartIndex lastRow - shift
-                             then lastRow
-                             else basicHybridSearchDown
-                                    (\r -> not (isEmptyRowEntry (rowStartIndex V.! r))
-                                        && resolveRowStart rowStartIndex (r+1)
-                                         - (rowStartIndex V.! 0)
-                                         > resolveRowStart rowStartIndex r
-                                         - (rowStartIndex V.! 0))
-                                    0 (lastRow - 1)
-                    in if candidateRow >= 0
-                       then Just $! SparseAddress candidateRow $! (V.length columnIndex - 1)
-                       else Nothing
+  -- {-# INLINE rangedFormatAddress #-}
+  addressRange = \form ->
+    case form of
+      FormatContiguousCompressedSparseRow
+        (FormatContiguousCompressedSparseInternal outerDim innerDim columnIndex rowStartIndex) ->
+          if outerDim < 1 || innerDim < 1
+             || V.length columnIndex < 1
+             || V.length rowStartIndex < outerDim + 1
+            then Nothing
+            else
+              let !shift = resolveRowStart rowStartIndex 0
+                  !total = resolveRowStart rowStartIndex outerDim - shift
+                  !firstRow = basicHybridSearchUp
+                      (\r -> resolveRowStart rowStartIndex (r + 1) - shift > 0)
+                      0 outerDim
+                  !lastRow = basicHybridSearchDown
+                      (\r -> resolveRowStart rowStartIndex r - shift < total)
+                      0 (outerDim - 1)
+              in if total <= 0 || firstRow >= outerDim || lastRow < 0
+                 then Nothing
+                 else Just $! Range (SparseAddress firstRow 0)
+                                      (SparseAddress lastRow (total - 1))
 
        -- \ (FormatContiguousCompressedSparseRow
        -- (FormatContiguousCompressedSparseInternal _ y_range
@@ -1005,6 +976,59 @@ overhead, but in general branch prediction should work out ok.
 
               -- Hint is before our target or invalid: fall back to full search
               | otherwise -> searchFrom outerY innerX
+
+
+instance (V.Vector (BufferPure rep) Int)
+  => Layout (Format CompressedSparseColumn 'Contiguous ('S ('S 'Z)) rep) ('S ('S 'Z)) where
+
+  transposedLayout (FormatContiguousCompressedSparseColumn repFormat) =
+    FormatContiguousCompressedSparseRow repFormat
+  {-# INLINE transposedLayout #-}
+
+  logicalShape (FormatContiguousCompressedSparseColumn
+      (FormatContiguousCompressedSparseInternal outerDim innerDim _ _)) =
+    outerDim :* innerDim :* Nil
+  {-# INLINE logicalShape #-}
+
+  logicalForm = id
+
+  compareIndex _ (x1 :* y1 :* Nil) (x2 :* y2 :* Nil) =
+    shapeCompareLeftToRight (x1 :* y1 :* Nil) (x2 :* y2 :* Nil)
+  {-# INLINE compareIndex #-}
+
+  addressRange = \csc -> addressRange (csrViewOfCsc csc)
+  {-# INLINE addressRange #-}
+
+  toAddress = \csc (x :* y :* Nil) ->
+    toAddress (csrViewOfCsc csc) (y :* x :* Nil)
+  {-# INLINE toAddress #-}
+
+  toIndex = \csc addr ->
+    case toIndex (csrViewOfCsc csc) addr of
+      (col :* row :* Nil) -> row :* col :* Nil
+  {-# INLINE toIndex #-}
+
+  nextAddr = \csc addr -> nextAddr (csrViewOfCsc csc) addr
+  {-# INLINE nextAddr #-}
+
+  seek = \csc (x :* y :* Nil) hint ->
+    case seek (csrViewOfCsc csc) (y :* x :* Nil) hint of
+      Nothing -> Nothing
+      Just (ix, addr) ->
+        case ix of
+          (col :* row :* Nil) -> Just (row :* col :* Nil, addr)
+  {-# INLINE seek #-}
+
+  addressPopCount = \csc range ->
+    addressPopCount (csrViewOfCsc csc) range
+  {-# INLINE addressPopCount #-}
+
+  addressAsInt = \csc addr -> addressAsInt (csrViewOfCsc csc) addr
+  {-# INLINE addressAsInt #-}
+
+  affineAddressShift = \csc addr step ->
+    affineAddressShift (csrViewOfCsc csc) addr step
+  {-# INLINE affineAddressShift #-}
 
 
 

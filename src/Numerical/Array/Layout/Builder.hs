@@ -244,10 +244,12 @@ instance (Buffer rep Int) => LayoutBuilder (Format CompressedSparseRow 'Contiguo
   buildFormatM (x:* y :* _) _   _ Nothing= do
     mvi <-  VGM.new 0
     vi <-  VG.unsafeFreeze  mvi
+    mvr <-  VGM.replicate (y + 1) (0 :: Int)
+    vr <-  VG.unsafeFreeze mvr
     mvval <- VGM.new 0
-    return $
+    return $!
       (FormatContiguousCompressedSparseRow
-              (FormatContiguousCompressedSparseInternal y x  vi vi), mvval )
+              (FormatContiguousCompressedSparseInternal y x  vi vr), mvval )
 
   buildFormatM (x:* y :* _) proxyFormat  _ (Just builder) = do
     mvtup@(MVPair (MVPair (MVLeaf mvectYs) (MVLeaf mvectXs)) (MVLeaf mvectVals))<-

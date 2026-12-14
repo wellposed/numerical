@@ -24,6 +24,7 @@ type Row2 = Format Row 'Contiguous ('S ('S 'Z)) Unboxed
 type Col2 = Format Column 'Contiguous ('S ('S 'Z)) Unboxed
 type Sparse1 = Format DirectSparse 'Contiguous ('S 'Z) Unboxed
 type Sparse2 = Format CompressedSparseRow 'Contiguous ('S ('S 'Z)) Unboxed
+type Sparse2Col = Format CompressedSparseColumn 'Contiguous ('S ('S 'Z)) Unboxed
 
 csr :: Int -> Int -> [Int] -> [Int] -> Sparse2
 csr rows cols indices pointers = FormatContiguousCompressedSparseRow $
@@ -116,3 +117,35 @@ unitTestLayout = do
         nextAddr f addr `shouldBe` fmap snd successor
       fmap (addressPopCount f) (addressRange f)
         `shouldBe` (if null entries then Nothing else Just (length entries))
+
+
+  it "CSR addressRange skips long empty-row prefixes and suffixes" $ do
+    let f = csr 120 1 [0] (replicate 101 0 ++ [1] ++ replicate 19 1)
+    addressRange f `shouldBe` Just (Range (SparseAddress 100 0) (SparseAddress 100 0))
+
+  it "empty CSR construction allocates a zero row-pointer table" $ do
+    (f, _) <- buildFormatPure (3 :* 4 :* Nil) (Proxy :: Proxy Sparse2) () Nothing
+    case f of
+      FormatContiguousCompressedSparseRow
+        (FormatContiguousCompressedSparseInternal _ _ colIdx rowPtr) -> do
+          U.length colIdx `shouldBe` 0
+          U.length rowPtr `shouldBe` 5
+    addressRange f `shouldBe` Nothing
+    toAddress f (0 :* 0 :* Nil) `shouldBe` Nothing
+    seek f (0 :* 0 :* Nil) Nothing `shouldBe` Nothing
+
+  it "CSR transpose yields a usable CSC layout and is involutive" $ do
+    let f = csr 2 3 [0,2] [0,1,2]
+        g = transposedLayout f :: Sparse2Col
+        f' = transposedLayout g :: Sparse2
+    logicalShape f `shouldBe` (3 :* 2 :* Nil)
+    logicalShape g `shouldBe` (2 :* 3 :* Nil)
+    logicalShape f' `shouldBe` (3 :* 2 :* Nil)
+    toAddress g (0 :* 0 :* Nil) `shouldBe` Just (SparseAddress 0 0)
+    toAddress g (1 :* 2 :* Nil) `shouldBe` Just (SparseAddress 1 1)
+    toAddress g (0 :* 1 :* Nil) `shouldBe` Nothing
+    toIndex g (SparseAddress 1 1) `shouldBe` (1 :* 2 :* Nil)
+    seek g (1 :* 2 :* Nil) Nothing `shouldBe` Just (1 :* 2 :* Nil, SparseAddress 1 1)
+    nextAddr g (SparseAddress 0 0) `shouldBe` Just (SparseAddress 1 1)
+    nextAddr g (SparseAddress 1 1) `shouldBe` Nothing
+    toAddress f' (2 :* 1 :* Nil) `shouldBe` Just (SparseAddress 1 1)
